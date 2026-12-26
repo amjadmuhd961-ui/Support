@@ -1,0 +1,6 @@
+{
+  "name": "AiDigita Support",
+  "description": "24/7 intelligent customer service and student support platform for Ai Ads Masterclass by AiDigita.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

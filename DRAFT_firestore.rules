@@ -1,0 +1,365 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'amjadmuhd961@gmail.com';
+    }
+
+    function adminDocExists(uid) {
+      return exists(/databases/$(database)/documents/admins/$(uid));
+    }
+
+    function adminDocRole(uid) {
+      return get(/databases/$(database)/documents/admins/$(uid)).data.role;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedUser() &&
+        adminDocExists(request.auth.uid) &&
+        adminDocRole(request.auth.uid) == 'super_admin'
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedUser() &&
+        adminDocExists(request.auth.uid) &&
+        adminDocRole(request.auth.uid) in ['super_admin', 'support_editor', 'viewer']
+      );
+    }
+
+    function isAdminEditor() {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedUser() &&
+        adminDocExists(request.auth.uid) &&
+        adminDocRole(request.auth.uid) in ['super_admin', 'support_editor']
+      );
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.role in ['super_admin', 'support_editor', 'viewer']
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPublic(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == expectedUid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['student', 'customer']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == expectedUid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, expectedOwnerId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'topic', 'status', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'topic', 'status', 'satisfactionRating', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == expectedOwnerId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 80
+        && data.status in ['active', 'resolved', 'escalated']
+        && (!('satisfactionRating' in data) || (data.satisfactionRating is int && data.satisfactionRating >= 1 && data.satisfactionRating <= 5))
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, expectedOwnerId) {
+      return data.keys().hasAll(['id', 'ownerId', 'role', 'content', 'hasImage', 'escalated', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'role', 'content', 'hasImage', 'escalated', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == expectedOwnerId
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 20000
+        && data.hasImage is bool
+        && data.escalated is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidKeywordsList(arr) {
+      return arr is list
+        && arr.size() <= 15
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 60));
+    }
+
+    function isValidKnowledgeEntry(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'sourceType', 'content', 'keywords', 'isActive', 'authorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'category', 'sourceType', 'content', 'keywords', 'isActive', 'authorUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.sourceType in ['note', 'pdf', 'faq', 'website', 'troubleshooting']
+        && data.content is string && data.content.size() >= 10 && data.content.size() <= 50000
+        && isValidKeywordsList(data.keywords)
+        && data.isActive is bool
+        && isValidId(data.authorUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFaqEntry(data) {
+      return data.keys().hasAll(['id', 'question', 'answer', 'category', 'isActive', 'authorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'question', 'answer', 'category', 'isActive', 'authorUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.question is string && data.question.size() >= 4 && data.question.size() <= 500
+        && data.answer is string && data.answer.size() >= 4 && data.answer.size() <= 10000
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.isActive is bool
+        && isValidId(data.authorUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKnowledgeGap(data) {
+      return data.keys().hasAll(['id', 'question', 'missingInfoExplanation', 'suggestedAnswer', 'category', 'occurrenceCount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'question', 'missingInfoExplanation', 'suggestedAnswer', 'category', 'occurrenceCount', 'status', 'reviewedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.question is string && data.question.size() >= 3 && data.question.size() <= 1000
+        && data.missingInfoExplanation is string && data.missingInfoExplanation.size() >= 3 && data.missingInfoExplanation.size() <= 2000
+        && data.suggestedAnswer is string && data.suggestedAnswer.size() >= 3 && data.suggestedAnswer.size() <= 10000
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.occurrenceCount is int && data.occurrenceCount >= 1 && data.occurrenceCount <= 100000
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('reviewedByUid' in data) || isValidId(data.reviewedByUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['productInfo', 'aiInstructions', 'whatsappNumber', 'whatsappLink', 'escalationMessage', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['productInfo', 'aiInstructions', 'whatsappNumber', 'whatsappLink', 'escalationMessage', 'updatedByUid', 'updatedAt'])
+        && data.productInfo is string && data.productInfo.size() >= 10 && data.productInfo.size() <= 20000
+        && data.aiInstructions is string && data.aiInstructions.size() >= 10 && data.aiInstructions.size() <= 20000
+        && data.whatsappNumber is string && data.whatsappNumber.size() >= 6 && data.whatsappNumber.size() <= 30
+        && data.whatsappLink is string && data.whatsappLink.size() >= 10 && data.whatsappLink.size() <= 200
+        && data.escalationMessage is string && data.escalationMessage.size() >= 10 && data.escalationMessage.size() <= 2000
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId) && isSuperAdmin() && isValidAdminUser(incoming())
+        && incoming().uid == adminId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(adminId) && isSuperAdmin() && isValidAdminUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'email', 'updatedAt']);
+      allow delete: if isValidId(adminId) && isSuperAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && ((isVerifiedUser() && request.auth.uid == userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerifiedUser() && request.auth.uid == userId
+        && isValidUserPublic(incoming(), userId)
+        && incoming().role == 'student'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser()
+        && isValidUserPublic(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isSuperAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && ((isVerifiedUser() && request.auth.uid == userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidId(docId) && docId == 'info'
+          && isVerifiedUser() && request.auth.uid == userId
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && docId == 'info'
+          && isVerifiedUser() && (request.auth.uid == userId || isAdmin())
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && ((isVerifiedUser() && request.auth.uid == userId) || isSuperAdmin());
+      }
+
+      match /conversations/{conversationId} {
+        allow get: if isValidId(userId) && isValidId(conversationId)
+          && ((isVerifiedUser() && request.auth.uid == userId) || isAdmin());
+        allow list: if isValidId(userId)
+          && ((isVerifiedUser() && resource.data.ownerId == request.auth.uid) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(conversationId)
+          && isVerifiedUser() && request.auth.uid == userId
+          && isValidConversation(incoming(), userId)
+          && incoming().id == conversationId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(conversationId)
+          && isVerifiedUser() && (request.auth.uid == userId || isAdmin())
+          && isValidConversation(incoming(), existing().ownerId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'topic', 'status', 'satisfactionRating', 'messageCount', 'lastMessagePreview', 'updatedAt'])) ||
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'topic', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && isValidId(conversationId)
+          && ((isVerifiedUser() && request.auth.uid == userId) || isSuperAdmin());
+
+        match /messages/{messageId} {
+          function parentConversationOwner() {
+            return get(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)).data.ownerId;
+          }
+
+          allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
+            && isVerifiedUser()
+            && (parentConversationOwner() == request.auth.uid || isAdmin());
+          allow list: if isValidId(userId) && isValidId(conversationId)
+            && isVerifiedUser()
+            && ((resource.data.ownerId == request.auth.uid && parentConversationOwner() == request.auth.uid) || isAdmin());
+          allow create: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
+            && isVerifiedUser()
+            && request.auth.uid == userId
+            && exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId))
+            && parentConversationOwner() == request.auth.uid
+            && isValidChatMessage(incoming(), userId)
+            && incoming().id == messageId
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
+            && isVerifiedUser()
+            && (parentConversationOwner() == request.auth.uid || isSuperAdmin());
+        }
+      }
+    }
+
+    match /knowledge_base/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(docId) && isAdminEditor()
+        && isValidKnowledgeEntry(incoming())
+        && incoming().id == docId
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) && isAdminEditor()
+        && isValidKnowledgeEntry(incoming())
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'sourceType', 'content', 'keywords', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(docId) && isAdminEditor();
+    }
+
+    match /faqs/{faqId} {
+      allow get: if isValidId(faqId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(faqId) && isAdminEditor()
+        && isValidFaqEntry(incoming())
+        && incoming().id == faqId
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(faqId) && isAdminEditor()
+        && isValidFaqEntry(incoming())
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['question', 'answer', 'category', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(faqId) && isAdminEditor();
+    }
+
+    match /knowledge_gaps/{gapId} {
+      allow get: if isValidId(gapId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(gapId) && isAdminEditor()
+        && isValidKnowledgeGap(incoming())
+        && incoming().id == gapId
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(gapId) && isAdminEditor()
+        && isValidKnowledgeGap(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().status == 'pending' || isSuperAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['question', 'missingInfoExplanation', 'suggestedAnswer', 'category', 'occurrenceCount', 'status', 'reviewedByUid', 'updatedAt']);
+      allow delete: if isValidId(gapId) && isSuperAdmin();
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && settingId == 'default' && isSuperAdmin()
+        && isValidAppSettings(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && settingId == 'default' && isSuperAdmin()
+        && isValidAppSettings(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['productInfo', 'aiInstructions', 'whatsappNumber', 'whatsappLink', 'escalationMessage', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}
